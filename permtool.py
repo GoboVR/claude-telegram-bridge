@@ -1,9 +1,9 @@
-#!/usr/bin/python3 -I
+#!/usr/bin/env python3
 """Tiny MCP stdio server giving Claude Code a live permission-prompt tool.
 
 Claude Code (headless, --permission-prompt-tool mcp__tgperm__approve) calls the
 `approve` tool whenever something is not on the allowed list. We forward the
-request to the bridge over a unix socket; the bridge asks the user on Telegram
+request to the bridge over a unix socket (TCP on loopback on Windows); the bridge asks the user on Telegram
 and answers allow/deny. Fails closed: any error means deny. Stdlib only.
 """
 import json
@@ -13,15 +13,21 @@ import sys
 
 SOCK = os.environ.get("TG_SOCK", "")
 JOB = os.environ.get("TG_JOB", "")
+SECRET = os.environ.get("TG_SECRET", "")
 WAIT = int(os.environ.get("TG_APPROVAL_WAIT", "660"))
 
 
 def ask(tool, tool_input):
     try:
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(WAIT)
-        s.connect(SOCK)
-        s.sendall((json.dumps({"job": JOB, "tool": tool, "input": tool_input}) + "\n").encode())
+        if SOCK.startswith("127.0.0.1:"):   # TCP on loopback (Windows)
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.settimeout(WAIT)
+            s.connect(("127.0.0.1", int(SOCK.rsplit(":", 1)[1])))
+        else:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.settimeout(WAIT)
+            s.connect(SOCK)
+        s.sendall((json.dumps({"job": JOB, "tool": tool, "input": tool_input, "secret": SECRET}) + "\n").encode())
         buf = b""
         while not buf.endswith(b"\n"):
             chunk = s.recv(4096)
@@ -61,6 +67,8 @@ TOOL = {
 
 
 def main():
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8", newline="\n")   # Windows: no \r\n in the JSON lines
     for line in sys.stdin:
         line = line.strip()
         if not line:

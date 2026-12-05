@@ -1,7 +1,7 @@
 # claude-telegram-bridge
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
-![Platform: Linux](https://img.shields.io/badge/platform-Linux-FCC624?logo=linux&logoColor=black)
+![Platform: Linux | macOS | Windows](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)
 ![Python](https://img.shields.io/badge/made%20with-Python%203-3776AB?logo=python&logoColor=white)
 ![AI-assisted](https://img.shields.io/badge/AI--assisted-Claude%20Code-D97757?logo=claude&logoColor=white)
 ![Last commit](https://img.shields.io/github/last-commit/GoboVR/claude-telegram-bridge)
@@ -10,7 +10,7 @@
 > **AI-assisted.** This project was written with an AI coding assistant and only lightly reviewed by a human.
 > It lets a Telegram chat start Claude Code sessions that can read and edit files on your machine, so read the code and test it in a VM or sandbox first.
 
-Text your Telegram bot to start and resume headless Claude Code (`claude -p`) sessions on a server. Python standard library only, no open port (long polling).
+Text your Telegram bot to start and resume headless Claude Code (`claude -p`) sessions on a server. Works on Linux, macOS and Windows. Python standard library only, no open port (long polling).
 
 ## How it works
 - Answers **only one chat ID**; every other sender is ignored (their numeric ID is logged, never their text).
@@ -33,14 +33,33 @@ Just write normally. A cheap router call (`claude -p`, Haiku 5.5, low effort, no
 Projects are the folders under `$HOME` that have `.git` or `CLAUDE.md`, plus optional `~/.config/claude-telegram-projects` (`name=path` per line). Edit `LAPTOP_ONLY` in `bridge.py` to refuse some.
 
 ## Setup
-1. Put the bot token in `~/.config/claude-telegram-token` and your chat ID in `~/.config/claude-telegram-chat` (chmod 600). The token is read from the file only.
-2. Edit the paths at the top of `bridge.py` (written for user `jarvis`).
-3. Try it: `python3 -I bridge.py --dry-run` (type messages on stdin; nothing is sent, no claude is started).
-4. Install: copy `claude-telegram.service` to `~/.config/systemd/user/`, then `systemctl --user enable --now claude-telegram`.
 
-5. Optional, if you use Hearth: register the unit so it shows in the Hearth app list: `hearth add service claude-telegram --user <your-user> --title "Claude Telegram bridge"` (try `--dry-run` first).
+### Easiest: let Claude Code do it
+Open Claude Code on the computer that will run the bridge and paste the prompt from [SETUP-PROMPT.md](SETUP-PROMPT.md). It clones the repo, walks you through making the bot, asks you to run the token script yourself (so the token never goes through Claude), tests, and installs the service.
 
-Stop: `systemctl --user stop claude-telegram`. Emergency off: `systemctl --user disable --now claude-telegram`, or revoke the token in @BotFather.
+### By hand
+1. Make a bot: in Telegram, open @BotFather, send `/newbot`, copy the token.
+2. Save the token and your chat ID (hidden input; you then send the bot one message and the script finds your chat ID):
+
+   | OS | Run |
+   |---|---|
+   | Linux | `./save-token.sh` |
+   | macOS | `./save-token.command` (or double-click; if blocked, right-click > Open) |
+   | Windows | `save-token.bat` (double-click or Command Prompt) |
+
+   They end up in `~/.config/claude-telegram-token` and `~/.config/claude-telegram-chat` (owner-only; on Windows `C:\Users\<you>\.config\`, restricted with `icacls`). Needs Python 3.8+.
+3. Try it: `python3 -I bridge.py --dry-run` (Windows: `py -3 -I bridge.py --dry-run`). Type messages on stdin; nothing is sent and no claude is started.
+4. Install as a background service for your user (no root/admin): `python3 setup/install_service.py install` (add `--no-start` to not start it). Linux: systemd user unit. macOS: launchd agent `com.claude-telegram-bridge` (logs in `~/Library/Logs`). Windows: a Task Scheduler task that runs at logon. `status` and `uninstall` work the same way.
+
+Config file `~/.config/claude-telegram-bridge.json` (all keys optional): `timeout` (seconds), `claude` (path to the CLI; the installer fills it in), `laptop_only` (project names to refuse here), `extra_note` (a sentence added to every job's system prompt).
+
+Where things live: Linux/macOS `~/.local/state/claude-telegram/` (Windows `%LOCALAPPDATA%\claude-telegram\`): sessions, log, corrections.
+
+Stop: Linux `systemctl --user stop claude-telegram`; macOS `launchctl bootout gui/$(id -u)/com.claude-telegram-bridge`; Windows `schtasks /End /TN claude-telegram`. Emergency off: `python3 setup/install_service.py uninstall`, or revoke the token in @BotFather.
+
+Optional, if you use Hearth on Linux: `hearth add service claude-telegram --user <your-user> --title "Claude Telegram bridge"` (try `--dry-run` first).
 
 ## Not verified
 Exact `Edit(/**)` / `Read(/**)` path-rule semantics depend on the Claude Code version; check with a real run.
+
+**macOS is NOT tested at all.** The `.command` launcher and the `launchctl` service install were written without ever running on a Mac. **Windows was only partly tested**, on a Windows 11 PC that does not have Claude Code installed, with a fake token: the dry run, single-instance lock, process-tree kill (`taskkill /T`), the loopback-TCP approval channel, `icacls` token-file permissions, `save-token.bat` and the logon task (the bridge stays up under `pythonw` with no console window) worked. Never tested on Windows: a real Telegram bot, a real `claude` run (use the native `claude.exe`, not `claude.cmd`), and whether Claude Code honours the `Read(//c/Users/...)` deny-rule form. Linux is the only fully tested platform. Please report what breaks.

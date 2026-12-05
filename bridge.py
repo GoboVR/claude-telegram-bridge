@@ -1,5 +1,5 @@
-#!/usr/bin/python3 -I
-"""Telegram bridge for Claude Code on jarvis. Python stdlib only.
+#!/usr/bin/env python3
+"""Telegram bridge for Claude Code (Linux, macOS, Windows). Python stdlib only.
 
 Long-polls the Telegram Bot API, answers ONLY the owner's chat, runs headless
 `claude -p` jobs, and relays permission requests (via permtool.py) to Telegram.
@@ -8,11 +8,11 @@ Long-polls the Telegram Bot API, answers ONLY the owner's chat, runs headless
   bridge.py --dry-run  read "messages" from stdin, print what would be sent,
                        never contact Telegram and never start claude
 """
-import fcntl
 import html
 import json
 import os
 import re
+import shutil
 import signal
 import socketserver
 import subprocess
@@ -23,22 +23,65 @@ import urllib.error
 import urllib.request
 import uuid
 
-HOME = "/home/jarvis"
-CFG = HOME + "/.config"
-STATE = HOME + "/.local/state/claude-telegram"
-TMP = HOME + "/tmp/claude-telegram"
-HERE = os.path.dirname(os.path.abspath(__file__))
-CLAUDE = HOME + "/.local/bin/claude"
-SOCK = STATE + "/perm.sock"
-DRY = "--dry-run" in sys.argv
+IS_WIN = os.name == "nt"
+USE_TCP = IS_WIN or bool(os.environ.get("BRIDGE_TCP"))   # no unix sockets on Windows (BRIDGE_TCP=1 tests that path)
+if IS_WIN:
+    import msvcrt
+else:
+    import fcntl
 
-LAPTOP_ONLY = {"cleanmyvr", "jellyvr", "pipevr"}
+HOME = os.path.expanduser("~")
+CFG = os.path.join(HOME, ".config")      # same place on every OS: the token scripts write here
+if IS_WIN:
+    STATE = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.join(HOME, "AppData", "Local"), "claude-telegram")
+else:
+    STATE = os.path.join(HOME, ".local", "state", "claude-telegram")
+TMP = os.path.join(STATE, "tmp")
+HERE = os.path.dirname(os.path.abspath(__file__))
+SOCK = os.path.join(STATE, "perm.sock")
+DRY = "--dry-run" in sys.argv
+PERM_ADDR = ""      # "127.0.0.1:port" when USE_TCP, set in main()
+PERM_SECRET = ""    # shared secret for the TCP approval channel
+
+
+def load_conf():
+    try:
+        with open(os.path.join(CFG, "claude-telegram-bridge.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+CONF = load_conf()
+
+
+def find_claude():
+    exe = "claude.exe" if IS_WIN else "claude"
+    for c in (os.environ.get("CLAUDE_BIN"), CONF.get("claude"), os.path.join(HOME, ".local", "bin", exe)):
+        if c and os.path.isfile(c):
+            return c
+    return shutil.which("claude") or exe
+
+
+CLAUDE = find_claude()
+
+
+def rule_path(p):
+    """Claude Code permission-rule form of an absolute path ('//' + path; Windows C:\\x -> //c/x)."""
+    p = p.replace("\\", "/")
+    if len(p) > 1 and p[1] == ":":
+        p = "/" + p[0].lower() + p[2:]
+    return "/" + p
+
+
+# Projects that must not run here (e.g. they need hardware on another machine): "laptop_only": [...] in the config file.
+LAPTOP_ONLY = {str(x).lower() for x in CONF.get("laptop_only", [])}
 SKIP_DIRS = {"tmp", "node_modules", "snap"}
 ALLOWED = ["Read(/**)", "Grep", "Glob", "Edit(/**)", "Write(/**)",
            "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)"]
-DENIED = ["Read(//home/jarvis/.config/claude-telegram-*)", "mcp__claude-in-chrome__*"]
-SYSTEM_NOTE = ("You are running headless through the user's Telegram bridge. Their CLAUDE.md rules still apply in full "
-               "(no /tmp, builds on the laptop after asking, GoboVR account, no browsers). Anything outside the "
+DENIED = ["Read(%s)" % rule_path(os.path.join(CFG, "claude-telegram-*")), "mcp__claude-in-chrome__*"]
+SYSTEM_NOTE = ("You are running headless through the user's Telegram bridge. Their CLAUDE.md rules still apply in full. "
+               + str(CONF.get("extra_note", "")) + " Anything outside the "
                "pre-approved tools is sent to the user's phone for yes/no, so name the exact command you need. "
                "Keep the final answer short and plain; it is read on a phone.")
 
@@ -66,7 +109,7 @@ def log(msg):
     try:
         if DRY:
             raise OSError
-        with open(STATE + "/bridge.log", "a") as f:
+        with open(STATE + "/bridge.log", "a", encoding="utf-8") as f:
             f.write(line + "\n")
     except OSError:
         pass
@@ -74,16 +117,25 @@ def log(msg):
         print("[log]", msg)
 
 
-# ---------------------------------------------------------------- config
-def load_conf():
+def kill_tree(proc):
+    """Stop a job and everything it started."""
     try:
-        with open(CFG + "/claude-telegram-bridge.json") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return {}
+        if IS_WIN:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=10)
+        else:
+            os.killpg(proc.pid, signal.SIGTERM)
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
-CONF = load_conf()
+def lock_exclusive(f):
+    if IS_WIN:
+        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+# ---------------------------------------------------------------- config
 TIMEOUT = int(os.environ.get("BRIDGE_TIMEOUT") or CONF.get("timeout", 1800))
 APPROVAL_WAIT = 600
 
@@ -165,7 +217,7 @@ def chunks(text, size=3500):
 # ---------------------------------------------------------------- state
 class State:
     def __init__(self):
-        self.path = (HOME + "/tmp/claude-telegram-dry.json") if DRY else STATE + "/sessions.json"
+        self.path = STATE + ("/dry-sessions.json" if DRY else "/sessions.json")
         self.lock = threading.Lock()
         self.d = {"sessions": {}, "counters": {}, "last": None, "default_project": None, "offset": 0, "msgmap": {}}
         try:
@@ -359,7 +411,7 @@ class Bridge:
             return self.dry_router(text)
         try:
             os.makedirs(TMP, exist_ok=True)
-            out = subprocess.run(cmd, input=json.dumps(data), cwd=TMP, capture_output=True, text=True, timeout=60).stdout
+            out = subprocess.run(cmd, input=json.dumps(data), cwd=TMP, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60).stdout
             res = str(json.loads(out).get("result", ""))
             a, b = res.find("{"), res.rfind("}")
             return json.loads(res[a:b + 1])
@@ -444,7 +496,8 @@ class Bridge:
             return self.tg.send("%s stays on the laptop. Not run." % esc(tproj))
         try:
             with open(STATE + "/corrections.jsonl", "a") as f:
-                os.fchmod(f.fileno(), 0o600)
+                if hasattr(os, "fchmod"):
+                    os.fchmod(f.fileno(), 0o600)
                 f.write(json.dumps({"msg": lr["text"][:100], "routed": lr["project"], "correct": tproj}) + "\n")
         except OSError:
             pass
@@ -535,10 +588,7 @@ class Bridge:
         for it in items:
             self.resolve(it, False, "Stopped by the user.")
         if j.get("proc"):
-            try:
-                os.killpg(j["proc"].pid, signal.SIGTERM)
-            except OSError:
-                pass
+            kill_tree(j["proc"])
         self.tg.send("🛑 Stopping %s." % esc(j["name"]))
 
     def c_new(self, rest):
@@ -590,9 +640,10 @@ class Bridge:
         try:
             os.makedirs(TMP, exist_ok=True)
             cfgfile = "%s/mcp-%s.json" % (TMP, job["id"])
-            with open(cfgfile, "w") as f:
-                json.dump({"mcpServers": {"tgperm": {"command": "/usr/bin/python3", "args": ["-I", HERE + "/permtool.py"],
-                                                    "env": {"TG_SOCK": SOCK, "TG_JOB": job["id"]}}}}, f)
+            with open(cfgfile, "w", encoding="utf-8") as f:
+                json.dump({"mcpServers": {"tgperm": {"command": sys.executable, "args": ["-I", HERE + "/permtool.py"],
+                                                    "env": {"TG_SOCK": PERM_ADDR if USE_TCP else SOCK, "TG_JOB": job["id"],
+                                                            "TG_SECRET": PERM_SECRET}}}}, f)
             sess = ["--resume", s["id"]] if s.get("started") else ["--session-id", s["id"]]
             cmd = [CLAUDE, "-p", "--output-format", "json"] + sess + [
                 "--strict-mcp-config", "--mcp-config", cfgfile,
@@ -605,8 +656,12 @@ class Bridge:
                 self.finish(job, s, "(dry run: no claude started)", False)
                 return
             env = dict(os.environ, TG_BRIDGE="1")
+            if IS_WIN:
+                spawn = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
+            else:
+                spawn = {"start_new_session": True}
             proc = subprocess.Popen(cmd, cwd=s["path"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, start_new_session=True, text=True)
+                                    stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", **spawn)
             job["proc"] = proc
             threading.Thread(target=self.typing_loop, args=(job,), daemon=True).start()
             timer = threading.Timer(TIMEOUT, self.timeout, args=(job,))
@@ -641,10 +696,7 @@ class Bridge:
 
     def timeout(self, job):
         job["timedout"] = True
-        try:
-            os.killpg(job["proc"].pid, signal.SIGTERM)
-        except OSError:
-            pass
+        kill_tree(job["proc"])
 
     def finish(self, job, s, text, bad):
         with self.plock:
@@ -698,13 +750,15 @@ class PermHandler(socketserver.StreamRequestHandler):
     def handle(self):
         try:
             req = json.loads(self.rfile.readline().decode())
+            if USE_TCP and req.get("secret") != PERM_SECRET:
+                raise PermissionError("bad secret")
             ok, msg = BRIDGE.request_approval(req)
         except Exception as e:
             ok, msg = False, "bridge error: " + type(e).__name__
         self.wfile.write((json.dumps({"allow": ok, "message": msg}) + "\n").encode())
 
 
-class Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+class Srv(socketserver.ThreadingMixIn, socketserver.TCPServer if USE_TCP else socketserver.UnixStreamServer):
     daemon_threads = True
 
 
@@ -714,25 +768,28 @@ def main():
     if not DRY:   # a dry run must never touch the live bridge's lock or socket
         lock = open(STATE + "/bridge.lock", "w")
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock_exclusive(lock)
         except OSError:
             sys.exit("another bridge is already running")
     BRIDGE = Bridge()
     if not DRY:
-        if os.path.exists(SOCK):
-            os.remove(SOCK)
-        srv = Srv(SOCK, PermHandler)
-        os.chmod(SOCK, 0o600)
+        global PERM_ADDR, PERM_SECRET
+        if USE_TCP:   # loopback only, plus a random secret that only our own permtool.py gets
+            srv = Srv(("127.0.0.1", 0), PermHandler)
+            PERM_ADDR = "127.0.0.1:%d" % srv.server_address[1]
+            PERM_SECRET = uuid.uuid4().hex
+        else:
+            if os.path.exists(SOCK):
+                os.remove(SOCK)
+            srv = Srv(SOCK, PermHandler)
+            os.chmod(SOCK, 0o600)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
 
     def bye(*_):
         BRIDGE.stop = True
         j = BRIDGE.job
         if j and j.get("proc"):
-            try:
-                os.killpg(j["proc"].pid, signal.SIGTERM)
-            except OSError:
-                pass
+            kill_tree(j["proc"])
         log("stopping")
         os._exit(0)
     signal.signal(signal.SIGTERM, bye)
