@@ -18,8 +18,17 @@ Text your Telegram bot to start and resume headless Claude Code (`claude -p`) se
 - One job at a time, 30 min timeout (`BRIDGE_TIMEOUT` or `timeout` in `~/.config/claude-telegram-bridge.json`).
 - Sessions (name -> session ID) survive restarts in `~/.local/state/claude-telegram/sessions.json` (chmod 600).
 
+## Automatic routing
+Just write normally. A cheap router call (`claude -p`, Haiku 5.5, low effort, no tools) sees only your message, project names, and recent sessions' names and one-line topics, and picks the project and session.
+- **Confident (>= 0.75):** it runs and the reply starts with the target, e.g. `→ hearth (hearth-2)`.
+- **Unsure:** it asks with inline buttons and runs nothing until you tap.
+- **Server questions** ("how much RAM is free?") go to a read-only `server` session in `$HOME`.
+- A Telegram *reply* to a bot message goes to that message's session. Short follow-ups (4 words or fewer, within 2 hours) stay in the last session.
+- Say `no, that is for X` to stop the job and move it. Corrections are logged (first 100 chars of the message) to `~/.local/state/claude-telegram/corrections.jsonl` and fed back to the router as examples.
+- `/route` shows how the last message was routed. Routing only chooses folder and session: the approval rules are identical, so a misroute can't bypass them.
+
 ## Commands
-`/new <project> <prompt>`, `/resume <name> <prompt>`, `/sessions`, `/projects`, `/use <project>`, `/stop`, `/status`, `/help`. Plain text continues the last session.
+`/new <project> <prompt>`, `/resume <name> <prompt>`, `/sessions`, `/projects`, `/use <project>`, `/stop`, `/status`, `/route`, `/help`. Plain text continues the last session.
 
 Projects are the folders under `$HOME` that have `.git` or `CLAUDE.md`, plus optional `~/.config/claude-telegram-projects` (`name=path` per line). Edit `LAPTOP_ONLY` in `bridge.py` to refuse some.
 
