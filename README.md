@@ -57,7 +57,7 @@ Where things live: Linux/macOS `~/.local/state/claude-telegram/` (Windows `%LOCA
 
 Stop: Linux `systemctl --user stop claude-telegram`; macOS `launchctl bootout gui/$(id -u)/com.claude-telegram-bridge`; Windows `schtasks /End /TN claude-telegram`. Emergency off: `python3 setup/install_service.py uninstall`, or revoke the token in @BotFather.
 
-Optional, if you use Hearth on Linux: `hearth add service claude-telegram --user <your-user> --title "Claude Telegram bridge"` (try `--dry-run` first).
+Optional, if you use Hearth on Linux (the setup prompt checks for `hearth` and offers this): `hearth add service claude-telegram --user <your-user> --title "Claude Telegram bridge"` (try `--dry-run` first).
 
 ## Not verified
 Exact `Edit(/**)` / `Read(/**)` path-rule semantics depend on the Claude Code version; check with a real run.
