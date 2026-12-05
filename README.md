@@ -29,7 +29,7 @@ Projects are the folders under `$HOME` that have `.git` or `CLAUDE.md`, plus opt
 3. Try it: `python3 -I bridge.py --dry-run` (type messages on stdin; nothing is sent, no claude is started).
 4. Install: copy `claude-telegram.service` to `~/.config/systemd/user/`, then `systemctl --user enable --now claude-telegram`.
 
-5. Optional, if you use [Hearth](https://github.com/GoboVR/hearth): register the unit so it shows in the Hearth app list: `hearth add service claude-telegram --user <your-user> --title "Claude Telegram bridge"` (try `--dry-run` first).
+5. Optional, if you use Hearth: register the unit so it shows in the Hearth app list: `hearth add service claude-telegram --user <your-user> --title "Claude Telegram bridge"` (try `--dry-run` first).
 
 Stop: `systemctl --user stop claude-telegram`. Emergency off: `systemctl --user disable --now claude-telegram`, or revoke the token in @BotFather.
 
